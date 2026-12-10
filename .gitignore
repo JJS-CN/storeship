@@ -1,0 +1,32 @@
+.dart_tool/
+.packages
+build/
+pubspec.lock
+.DS_Store
+*.iml
+.idea/
+.vscode/
+coverage/
+
+# Flutter generated / machine-specific files
+**/ephemeral/
+.flutter-plugins-dependencies
+**/Pods/
+
+# Bundled large JRE runtimes (downloaded via dart run tool/update_tools.dart)
+tools/macos/jre/
+tools/windows/jre/
+
+# Sensitive credentials, signing keys, APKs, and backup archives
+*.jks
+*.keystore
+*.p12
+*.pem
+*.cer
+*.crt
+*.apk
+*.env
+*.env.*
+*backup*.zip
+status_raw.jsonl
+publish.log
