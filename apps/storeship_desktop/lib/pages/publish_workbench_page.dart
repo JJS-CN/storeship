@@ -310,50 +310,84 @@ class _PublishWorkbenchPageState extends ConsumerState<PublishWorkbenchPage> {
                         ],
                       ),
               ),
-              _buildTargetChannelsSurface(
-                c: c,
-                project: project,
-                repo: repo,
-                registry: registry,
-                enabledChannels: enabledChannels,
-                onlineStatuses: onlineStatuses,
-                channelProgress: runState.channelProgress,
-                isRunning: runState.isRunning,
+              AnimatedSize(
+                duration: const Duration(milliseconds: 200),
+                curve: StoreShipTokens.easeOut,
+                alignment: Alignment.topCenter,
+                child: _buildTargetChannelsSurface(
+                  c: c,
+                  project: project,
+                  repo: repo,
+                  registry: registry,
+                  enabledChannels: enabledChannels,
+                  onlineStatuses: onlineStatuses,
+                  channelProgress: runState.channelProgress,
+                  isRunning: runState.isRunning,
+                ),
               ),
               const SizedBox(height: 20),
 
               // Step 3: Release notes & screenshots (publish mode) OR Export directory (packageOnly)
-              if (_mode == PublishMode.publish) ...<Widget>[
-                StoreShipSectionHeader(
-                  title: '3. 发布内容',
-                  trailing: contentLocked
-                      ? const StatusPill(
-                          label: '已锁定',
-                          icon: LucideIcons.lock,
-                          tone: BadgeTone.neutral,
-                        )
-                      : (release != null
-                          ? _buildReuseNotesButton(
+              AnimatedSize(
+                duration: const Duration(milliseconds: 200),
+                curve: StoreShipTokens.easeOut,
+                alignment: Alignment.topCenter,
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 160),
+                  switchInCurve: StoreShipTokens.easeOut,
+                  switchOutCurve: StoreShipTokens.easeOut,
+                  layoutBuilder: (Widget? currentChild, List<Widget> prev) {
+                    return Stack(
+                      alignment: Alignment.topCenter,
+                      children: <Widget>[
+                        ...prev,
+                        if (currentChild != null) currentChild,
+                      ],
+                    );
+                  },
+                  child: _mode == PublishMode.publish
+                      ? Column(
+                          key: const ValueKey<String>('step3_publish'),
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            StoreShipSectionHeader(
+                              title: '3. 发布内容',
+                              trailing: contentLocked
+                                  ? const StatusPill(
+                                      label: '已锁定',
+                                      icon: LucideIcons.lock,
+                                      tone: BadgeTone.neutral,
+                                    )
+                                  : (release != null
+                                      ? _buildReuseNotesButton(
+                                          release: release,
+                                          allReleases: allReleases,
+                                          isRunning: contentLocked,
+                                        )
+                                      : null),
+                            ),
+                            _buildReleaseContentSurface(
+                              c: c,
+                              project: project,
                               release: release,
-                              allReleases: allReleases,
+                              repo: repo,
                               isRunning: contentLocked,
-                            )
-                          : null),
+                            ),
+                          ],
+                        )
+                      : Column(
+                          key: const ValueKey<String>('step3_package'),
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            const StoreShipSectionHeader(title: '3. 导出目录'),
+                            _buildExportDirSurface(
+                              c: c,
+                              isRunning: runState.isRunning,
+                            ),
+                          ],
+                        ),
                 ),
-                _buildReleaseContentSurface(
-                  c: c,
-                  project: project,
-                  release: release,
-                  repo: repo,
-                  isRunning: contentLocked,
-                ),
-              ] else ...<Widget>[
-                const StoreShipSectionHeader(title: '3. 导出目录'),
-                _buildExportDirSurface(
-                  c: c,
-                  isRunning: runState.isRunning,
-                ),
-              ],
+              ),
             ],
           );
 
@@ -1231,6 +1265,11 @@ class _PublishWorkbenchPageState extends ConsumerState<PublishWorkbenchPage> {
               : '已驳回',
           c.destructive,
           tooltip ?? '审核已驳回，请查看平台反馈',
+        ),
+      AuditStatus.offShelf => (
+          '已下架',
+          c.destructive,
+          tooltip ?? '应用在市场处于下架或冻结状态，请前往开发者后台核查',
         ),
       AuditStatus.unknown => (
           '已同步',

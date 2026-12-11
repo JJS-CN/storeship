@@ -139,6 +139,7 @@ class HuaweiChannelPlugin extends ChannelPlugin {
         4 || 5 => AuditStatus.auditing,
         0 => AuditStatus.approved,
         8 => AuditStatus.rejected,
+        2 || 3 || 7 => AuditStatus.offShelf,
         _ => AuditStatus.unknown,
       };
 

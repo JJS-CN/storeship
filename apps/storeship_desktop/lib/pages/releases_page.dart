@@ -181,6 +181,13 @@ class _TimelineReleaseItem extends StatelessWidget {
               isApproved: true,
             );
           }
+          if (online.auditStatus == AuditStatus.offShelf) {
+            return _ResolvedChannelState(
+              label: '已下架',
+              dotColor: c.destructive,
+              isFailed: true,
+            );
+          }
           if (online.auditStatus == AuditStatus.rejected &&
               (online.versionCode == release.versionCode ||
                   online.versionCode == 0)) {

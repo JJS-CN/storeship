@@ -30,6 +30,9 @@ export 'src/channels/plugins/vivo_channel.dart';
 export 'src/channels/plugins/xiaomi_channel.dart';
 
 // Pipeline
+export 'src/pipeline/dingtalk_card_notifier.dart';
+export 'src/pipeline/dingtalk_notifier.dart';
 export 'src/pipeline/preflight_checker.dart';
 export 'src/pipeline/publish_pipeline.dart';
+export 'src/pipeline/status_monitor.dart';
 export 'src/pipeline/status_service.dart';

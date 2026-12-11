@@ -148,24 +148,34 @@ class OppoChannelPlugin extends ChannelPlugin {
           cancelToken: cancelToken,
         ),
       );
+      final isFreeze = result['is_freeze']?.toString() == '1';
       final auditStatusCode =
           int.tryParse(result['audit_status']?.toString() ?? '') ?? -1;
-      final auditStatus = switch (auditStatusCode) {
-        1 => AuditStatus.auditing,
-        2 || 111 => AuditStatus.approved,
-        3 || 444 => AuditStatus.rejected,
-        _ => AuditStatus.unknown,
-      };
+      final auditStatus = isFreeze
+          ? AuditStatus.offShelf
+          : switch (auditStatusCode) {
+              1 => AuditStatus.auditing,
+              2 || 111 => AuditStatus.approved,
+              3 || 444 => AuditStatus.rejected,
+              5 => AuditStatus.offShelf,
+              _ => AuditStatus.unknown,
+            };
       final versionCode =
           int.tryParse(result['version_code']?.toString() ?? '') ?? 0;
       final versionName = result['version_name']?.toString() ?? '';
+      final freezeReason = result['freeze_reason']?.toString() ?? '';
+      final freezeAdvice = result['freeze_advice']?.toString() ?? '';
       final refuseAdvice = result['refuse_advice']?.toString() ?? '';
       final refuseFile = result['refuse_file']?.toString() ?? '';
       final refuseList =
           (result['refuse_reason_with_sugg'] as List?)?.join(', ') ?? '';
-      final message = <String>[refuseAdvice, refuseFile, refuseList]
-          .where((s) => s.trim().isNotEmpty)
-          .join(' | ');
+      final message = <String>[
+        if (isFreeze) freezeReason,
+        if (isFreeze) freezeAdvice,
+        refuseAdvice,
+        refuseFile,
+        refuseList,
+      ].where((s) => s.trim().isNotEmpty).join(' | ');
 
       return OnlineStatusSnapshot(
         channelId: id,

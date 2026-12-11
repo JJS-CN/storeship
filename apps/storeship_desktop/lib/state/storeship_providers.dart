@@ -5,6 +5,8 @@ import 'package:nx_base/nx_base.dart';
 import 'package:path/path.dart' as p;
 import 'package:storeship_core/storeship_core.dart';
 
+import '../services/desktop_notifier.dart';
+
 // -----------------------------------------------------------------------------
 // Core service providers
 // -----------------------------------------------------------------------------
@@ -175,7 +177,70 @@ class OnlineStatusNotifier
       },
     );
   }
+
+  /// Applies fresh snapshots discovered by the background [GlobalStatusMonitor]
+  /// when they belong to the currently selected project.
+  void applyExternalUpdate(
+    String projectId,
+    Map<String, OnlineStatusSnapshot> statuses,
+  ) {
+    final current = ref.read(currentProjectProvider);
+    if (current == null || current.id != projectId) return;
+    state = Map<String, OnlineStatusSnapshot>.from(statuses);
+  }
 }
+
+/// Extension point for status-change notifiers (OS notifications + DingTalk
+/// custom robot + DingTalk interactive card).
+final statusNotifiersProvider = Provider<List<StatusChangeNotifier>>((Ref ref) {
+  return <StatusChangeNotifier>[
+    const OsDesktopStatusNotifier(),
+    DingTalkWebhookNotifier(
+      settingsProvider: () => ref.read(settingsProvider),
+    ),
+    DingTalkCardNotifier(
+      settingsProvider: () => ref.read(settingsProvider),
+      repository: ref.read(repositoryProvider),
+      registry: ref.read(channelRegistryProvider),
+    ),
+  ];
+});
+
+/// Global adaptive background status monitor across all projects.
+final globalStatusMonitorProvider = Provider<GlobalStatusMonitor>((Ref ref) {
+  final monitor = GlobalStatusMonitor(
+    repository: ref.read(repositoryProvider),
+    registry: ref.read(channelRegistryProvider),
+    notifiers: ref.read(statusNotifiersProvider),
+    onProjectStatusesUpdated: (
+      String projectId,
+      Map<String, OnlineStatusSnapshot> statuses,
+    ) {
+      ref
+          .read(onlineStatusProvider.notifier)
+          .applyExternalUpdate(projectId, statuses);
+    },
+  );
+
+  final initial = ref.read(settingsProvider);
+  monitor.configure(
+    pollMinutes: initial.statusPollMinutes,
+    notifyOnAllChanges: initial.notifyOnAllChanges,
+  );
+
+  ref.listen<AppSettings>(settingsProvider, (AppSettings? prev, AppSettings next) {
+    if (prev?.statusPollMinutes != next.statusPollMinutes ||
+        prev?.notifyOnAllChanges != next.notifyOnAllChanges) {
+      monitor.configure(
+        pollMinutes: next.statusPollMinutes,
+        notifyOnAllChanges: next.notifyOnAllChanges,
+      );
+    }
+  });
+
+  ref.onDispose(monitor.dispose);
+  return monitor;
+});
 
 // -----------------------------------------------------------------------------
 // Releases history & active release draft

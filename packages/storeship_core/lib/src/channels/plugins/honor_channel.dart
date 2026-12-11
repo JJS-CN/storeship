@@ -155,13 +155,18 @@ class HonorChannelPlugin extends ChannelPlugin {
         ) as Map,
       );
 
+      final releaseState = (releaseInfo['releaseState'] as num?)?.toInt() ?? -1;
       final state = (audit['auditResult'] as num?)?.toInt() ?? -1;
-      final auditStatus = switch (state) {
-        0 => AuditStatus.auditing,
-        1 => AuditStatus.approved,
-        2 => AuditStatus.rejected,
-        _ => AuditStatus.unknown,
-      };
+      final auditStatus = (releaseState == 2 ||
+              releaseState == 3 ||
+              releaseState == 7)
+          ? AuditStatus.offShelf
+          : switch (state) {
+              0 => AuditStatus.auditing,
+              1 => AuditStatus.approved,
+              2 => AuditStatus.rejected,
+              _ => AuditStatus.unknown,
+            };
 
       return OnlineStatusSnapshot(
         channelId: id,

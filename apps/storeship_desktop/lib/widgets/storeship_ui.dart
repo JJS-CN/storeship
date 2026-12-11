@@ -303,7 +303,36 @@ class StatusPill extends StatelessWidget {
   }
 }
 
-/// Clean segmented tab bar matching Cairn's calm desktop aesthetic.
+/// Smooth vertical collapse/expand container using `AnimatedSize` + fade.
+class SmoothCollapsible extends StatelessWidget {
+  const SmoothCollapsible({
+    super.key,
+    required this.expanded,
+    required this.child,
+    this.duration = const Duration(milliseconds: 200),
+  });
+
+  final bool expanded;
+  final Widget child;
+  final Duration duration;
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRect(
+      child: AnimatedSize(
+        duration: duration,
+        curve: StoreShipTokens.easeOut,
+        alignment: Alignment.topCenter,
+        child: expanded
+            ? child
+            : const SizedBox(width: double.infinity, height: 0),
+      ),
+    );
+  }
+}
+
+/// macOS-style sliding segmented control with a single animated highlight pill
+/// (crisp contrast in both light and dark themes, zero cross-fade flicker).
 class SegmentedTabBar<T> extends StatelessWidget {
   const SegmentedTabBar({
     super.key,
@@ -320,72 +349,123 @@ class SegmentedTabBar<T> extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = context.ssColors;
     final isDark = context.ssIsDark;
+    final activeIndex =
+        items.indexWhere((SegmentedTabItem<T> i) => i.value == value);
+    final safeIndex = activeIndex < 0 ? 0 : activeIndex;
+    final count = items.length;
+    if (count == 0) return const SizedBox.shrink();
+
+    final alignX = count == 1 ? 0.0 : -1.0 + (2.0 * safeIndex / (count - 1));
+    final trackColor = isDark ? const Color(0xFF14171C) : const Color(0xFFE7E7E1);
+    final thumbColor = isDark ? const Color(0xFF282D36) : cs.card;
+
     return Container(
+      height: 34,
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
-        color: cs.muted,
+        color: trackColor,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: cs.border, width: 0.75),
+        border: Border.all(
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.08)
+              : Colors.black.withValues(alpha: 0.06),
+          width: 0.75,
+        ),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          for (final item in items)
-            StoreShipPressable(
-              onTap: () => onChanged(item.value),
-              scaleDown: 1.0,
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  color: item.value == value ? cs.card : Colors.transparent,
-                  borderRadius: BorderRadius.circular(7),
-                  boxShadow: item.value == value && !isDark
-                      ? <BoxShadow>[
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.045),
-                            blurRadius: 5,
-                            offset: const Offset(0, 1),
+      child: IntrinsicWidth(
+        child: Stack(
+          children: <Widget>[
+            Positioned.fill(
+              child: AnimatedAlign(
+                duration: const Duration(milliseconds: 200),
+                curve: StoreShipTokens.easeOut,
+                alignment: Alignment(alignX, 0),
+                child: FractionallySizedBox(
+                  widthFactor: 1 / count,
+                  heightFactor: 1,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: thumbColor,
+                      borderRadius: BorderRadius.circular(7),
+                      border: Border.all(
+                        color: isDark
+                            ? Colors.white.withValues(alpha: 0.14)
+                            : Colors.black.withValues(alpha: 0.06),
+                        width: 0.75,
+                      ),
+                      boxShadow: <BoxShadow>[
+                        BoxShadow(
+                          color: Colors.black.withValues(
+                            alpha: isDark ? 0.35 : 0.08,
                           ),
-                        ]
-                      : null,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    if (item.icon != null) ...<Widget>[
-                      Icon(
-                        item.icon,
-                        size: 13.5,
-                        color: item.value == value
-                            ? cs.primary
-                            : cs.mutedForeground,
-                      ),
-                      const SizedBox(width: 6),
-                    ],
-                    Text(
-                      item.label,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: item.value == value
-                            ? FontWeight.w600
-                            : FontWeight.w500,
-                        color: item.value == value
-                            ? cs.foreground
-                            : cs.mutedForeground,
-                      ),
+                          blurRadius: 6,
+                          offset: const Offset(0, 1.5),
+                        ),
+                      ],
                     ),
-                    if (item.badge != null) ...<Widget>[
-                      const SizedBox(width: 6),
-                      item.badge!,
-                    ],
-                  ],
+                  ),
                 ),
               ),
             ),
-        ],
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                for (final item in items)
+                  Expanded(
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () {
+                          if (item.value != value) {
+                            onChanged(item.value);
+                          }
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          alignment: Alignment.center,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: <Widget>[
+                              if (item.icon != null) ...<Widget>[
+                                Icon(
+                                  item.icon,
+                                  size: 13.5,
+                                  color: item.value == value
+                                      ? cs.primary
+                                      : cs.mutedForeground,
+                                ),
+                                const SizedBox(width: 5),
+                              ],
+                              Text(
+                                item.label,
+                                maxLines: 1,
+                                softWrap: false,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: item.value == value
+                                      ? FontWeight.w600
+                                      : FontWeight.w500,
+                                  color: item.value == value
+                                      ? cs.foreground
+                                      : cs.mutedForeground,
+                                ),
+                              ),
+                              if (item.badge != null) ...<Widget>[
+                                const SizedBox(width: 5),
+                                item.badge!,
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

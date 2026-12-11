@@ -10,6 +10,7 @@ enum AuditStatus {
   auditing,
   approved,
   rejected,
+  offShelf,
 }
 
 /// Snapshot of a channel's live status on its app store.
@@ -157,10 +158,15 @@ class RuntimeCache {
   const RuntimeCache({
     this.tokens = const <String, ChannelTokenCache>{},
     this.onlineStatuses = const <String, OnlineStatusSnapshot>{},
+    this.cardTrackIds = const <String, int>{},
   });
 
   final Map<String, ChannelTokenCache> tokens;
   final Map<String, OnlineStatusSnapshot> onlineStatuses;
+
+  /// Tracks created DingTalk interactive card `outTrackId` -> createdAtMs so
+  /// subsequent status updates edit the existing card in place.
+  final Map<String, int> cardTrackIds;
 
   RuntimeCache withToken(String channelId, ChannelTokenCache token) {
     final next = Map<String, ChannelTokenCache>.from(tokens);
@@ -168,6 +174,7 @@ class RuntimeCache {
     return RuntimeCache(
       tokens: Map<String, ChannelTokenCache>.unmodifiable(next),
       onlineStatuses: onlineStatuses,
+      cardTrackIds: cardTrackIds,
     );
   }
 
@@ -177,6 +184,17 @@ class RuntimeCache {
     return RuntimeCache(
       tokens: tokens,
       onlineStatuses: Map<String, OnlineStatusSnapshot>.unmodifiable(next),
+      cardTrackIds: cardTrackIds,
+    );
+  }
+
+  RuntimeCache withCardTrackId(String outTrackId, int createdAtMs) {
+    final next = Map<String, int>.from(cardTrackIds);
+    next[outTrackId] = createdAtMs;
+    return RuntimeCache(
+      tokens: tokens,
+      onlineStatuses: onlineStatuses,
+      cardTrackIds: Map<String, int>.unmodifiable(next),
     );
   }
 
@@ -203,9 +221,18 @@ class RuntimeCache {
         }
       });
     }
+    final tracks = <String, int>{};
+    final rawTracks = json['cardTrackIds'];
+    if (rawTracks is Map) {
+      rawTracks.forEach((k, v) {
+        final ms = (v as num?)?.toInt() ?? 0;
+        if (ms > 0) tracks[k.toString()] = ms;
+      });
+    }
     return RuntimeCache(
       tokens: Map<String, ChannelTokenCache>.unmodifiable(tokens),
       onlineStatuses: Map<String, OnlineStatusSnapshot>.unmodifiable(statuses),
+      cardTrackIds: Map<String, int>.unmodifiable(tracks),
     );
   }
 
@@ -213,5 +240,6 @@ class RuntimeCache {
         'tokens': tokens.map((k, v) => MapEntry(k, v.toJson())),
         'onlineStatuses':
             onlineStatuses.map((k, v) => MapEntry(k, v.toJson())),
+        'cardTrackIds': Map<String, int>.from(cardTrackIds),
       };
 }

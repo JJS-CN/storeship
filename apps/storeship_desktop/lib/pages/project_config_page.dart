@@ -243,6 +243,9 @@ class _ProjectConfigPageState extends ConsumerState<ProjectConfigPage> {
     final project = ref.watch(currentProjectProvider);
     final repo = ref.watch(repositoryProvider);
     final registry = ref.watch(channelRegistryProvider);
+    final isRunning = ref.watch(
+      publishControllerProvider.select((PublishRunState s) => s.isRunning),
+    );
 
     if (project == null) {
       return EmptyProjectView(
@@ -524,12 +527,87 @@ class _ProjectConfigPageState extends ConsumerState<ProjectConfigPage> {
                     ],
                   ),
                 ),
+                const SizedBox(height: 24),
+
+                // Section 3: Danger Zone (project deletion)
+                const StoreShipSectionHeader(title: '危险操作'),
+                StoreShipSurface(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                  borderColor: c.destructive.withValues(alpha: 0.28),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              '删除该项目',
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                                color: c.foreground,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '永久删除「${project.name.isEmpty ? "未命名项目" : project.name}」的全部配置、签名副本与发布历史，此操作不可撤销。',
+                              style: StoreShipTokens.meta(c.mutedForeground),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      DestructiveButton(
+                        size: ButtonSize.small,
+                        onPressed: isRunning
+                            ? null
+                            : () => _confirmDeleteProject(context, project),
+                        child: const Text('删除项目'),
+                      ),
+                    ],
+                  ),
+                ),
               ],
             ),
           ),
         ),
       ),
     );
+  }
+
+  Future<void> _confirmDeleteProject(
+    BuildContext context,
+    ProjectConfig project,
+  ) async {
+    final confirmed = await showNxDialog<bool>(
+      context: context,
+      builder: (BuildContext confirmCtx) {
+        return NxDialog(
+          maxWidth: 380,
+          title: const Text('确认删除项目？'),
+          actions: <Widget>[
+            OutlineButton(
+              onPressed: () => Navigator.of(confirmCtx).pop(false),
+              child: const Text('取消'),
+            ),
+            DestructiveButton(
+              onPressed: () => Navigator.of(confirmCtx).pop(true),
+              child: const Text('确认删除'),
+            ),
+          ],
+          child: Text(
+            '将永久删除项目「${project.name.isEmpty ? "未命名项目" : project.name}」'
+            '${project.packageName.isNotEmpty ? " (${project.packageName})" : ""}'
+            '下的全部配置、签名副本与发布历史，此操作不可撤销。',
+            style: StoreShipTokens.body(confirmCtx.ssColors.mutedForeground),
+          ),
+        );
+      },
+    );
+    if (confirmed != true) return;
+    await ref.read(projectsProvider.notifier).deleteProject(project.id);
+    NxToast.info('已删除项目');
   }
 
   Widget _buildChannelAccordion({
@@ -826,11 +904,13 @@ class _AccordionTile extends StatelessWidget {
           },
           child: const SizedBox.shrink(),
         ),
-        if (expanded)
-          Container(
+        SmoothCollapsible(
+          expanded: expanded,
+          child: Container(
             padding: const EdgeInsets.fromLTRB(46, 4, 18, 18),
             child: body,
           ),
+        ),
       ],
     );
   }

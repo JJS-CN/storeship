@@ -419,4 +419,104 @@ void main() {
       expect(await File(path).exists(), isTrue);
     }
   });
+
+  test('ProjectStatusChangeReport detects partial approval, allApproved, and alerts',
+      () {
+    final project = ProjectConfig.create(
+      name: 'Demo',
+      packageName: 'com.demo.app',
+    );
+    final registry = ChannelRegistry();
+    final monitored = const <String>['huawei', 'xiaomi'];
+
+    final prev = <String, OnlineStatusSnapshot>{
+      'huawei': const OnlineStatusSnapshot(
+        channelId: 'huawei',
+        queryState: QueryState.success,
+        auditStatus: AuditStatus.auditing,
+        versionName: '2.0.0',
+      ),
+      'xiaomi': const OnlineStatusSnapshot(
+        channelId: 'xiaomi',
+        queryState: QueryState.success,
+        auditStatus: AuditStatus.auditing,
+        versionName: '2.0.0',
+      ),
+    };
+
+    // No change -> null
+    expect(
+      ProjectStatusChangeReport.diff(
+        project: project,
+        registry: registry,
+        monitoredChannelIds: monitored,
+        previous: prev,
+        current: prev,
+      ),
+      isNull,
+    );
+
+    // Partial approval
+    final partial = <String, OnlineStatusSnapshot>{
+      'huawei': const OnlineStatusSnapshot(
+        channelId: 'huawei',
+        queryState: QueryState.success,
+        auditStatus: AuditStatus.approved,
+        onShelfVersionName: '2.0.0',
+      ),
+      'xiaomi': prev['xiaomi']!,
+    };
+    final partialReport = ProjectStatusChangeReport.diff(
+      project: project,
+      registry: registry,
+      monitoredChannelIds: monitored,
+      previous: prev,
+      current: partial,
+    )!;
+    expect(partialReport.allApproved, isFalse);
+    expect(partialReport.approvedCount, 1);
+    expect(partialReport.auditingCount, 1);
+    expect(partialReport.hasAlert, isFalse);
+
+    // All approved
+    final allDone = <String, OnlineStatusSnapshot>{
+      'huawei': partial['huawei']!,
+      'xiaomi': const OnlineStatusSnapshot(
+        channelId: 'xiaomi',
+        queryState: QueryState.success,
+        auditStatus: AuditStatus.approved,
+        onShelfVersionName: '2.0.0',
+      ),
+    };
+    final allDoneReport = ProjectStatusChangeReport.diff(
+      project: project,
+      registry: registry,
+      monitoredChannelIds: monitored,
+      previous: partial,
+      current: allDone,
+    )!;
+    expect(allDoneReport.allApproved, isTrue);
+    expect(allDoneReport.title, contains('全部渠道审核通过 (2/2)'));
+
+    // Off-shelf alert
+    final offShelf = <String, OnlineStatusSnapshot>{
+      'huawei': const OnlineStatusSnapshot(
+        channelId: 'huawei',
+        queryState: QueryState.success,
+        auditStatus: AuditStatus.offShelf,
+        message: '应用已下架',
+      ),
+      'xiaomi': allDone['xiaomi']!,
+    };
+    final alertReport = ProjectStatusChangeReport.diff(
+      project: project,
+      registry: registry,
+      monitoredChannelIds: monitored,
+      previous: allDone,
+      current: offShelf,
+    )!;
+    expect(alertReport.hasAlert, isTrue);
+    expect(alertReport.allApproved, isFalse);
+    expect(alertReport.title, contains('审核异常提醒'));
+  });
 }

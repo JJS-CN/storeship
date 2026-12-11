@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:nx_base/nx_base.dart';
 import 'package:storeship_core/storeship_core.dart';
 
@@ -7,9 +8,9 @@ import '../pages/project_config_page.dart';
 import '../pages/publish_workbench_page.dart';
 import '../pages/releases_page.dart';
 import '../pages/system_settings_page.dart';
+import '../services/desktop_tray_service.dart';
 import '../state/storeship_providers.dart';
 import '../theme/storeship_theme.dart';
-import '../widgets/project_manager_dialog.dart';
 import '../widgets/storeship_ui.dart';
 
 final GlobalKey<NavigatorState> storeShipNavigatorKey =
@@ -57,7 +58,15 @@ class _StoreShipAppState extends ConsumerState<StoreShipApp> {
   );
 
   @override
+  void initState() {
+    super.initState();
+    DesktopTrayService.instance.init();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    // Keep global adaptive status monitor active while the app is running.
+    ref.watch(globalStatusMonitorProvider);
     return NxApp(
       title: 'StoreShip',
       theme: StoreShipTheme.light(),
@@ -323,8 +332,20 @@ class _WorkbenchShell extends ConsumerWidget {
   }
 }
 
-/// Compact dropdown-like project selector styled with Cairn surface elevation.
-class _ProjectSwitcherButton extends ConsumerWidget {
+/// Middle-truncates very long package names so both prefix and distinguishing
+/// suffix remain visible (e.g. `com.company.…app.pro`).
+String _middleEllipsis(String value, {int maxChars = 28}) {
+  if (value.length <= maxChars) return value;
+  const keepStart = 8;
+  final keepEnd = maxChars - keepStart - 1;
+  if (keepEnd <= 4) return value;
+  return '${value.substring(0, keepStart)}…${value.substring(value.length - keepEnd)}';
+}
+
+/// Compact dropdown project selector styled with Cairn surface elevation.
+/// Opens an anchored popover directly below the switcher with inline project
+/// creation so switching and creating projects requires minimal pointer travel.
+class _ProjectSwitcherButton extends ConsumerStatefulWidget {
   const _ProjectSwitcherButton({
     required this.projects,
     required this.current,
@@ -335,118 +356,551 @@ class _ProjectSwitcherButton extends ConsumerWidget {
   final ProjectConfig? current;
   final bool disabled;
 
-  Future<void> _openPicker(BuildContext context, WidgetRef ref) async {
-    if (disabled) return;
-    final created = await showProjectManagerDialog(
-      context,
-      initialCreating: projects.isEmpty,
-    );
-    if (created != null && context.mounted) {
-      context.go('/project');
+  @override
+  ConsumerState<_ProjectSwitcherButton> createState() =>
+      _ProjectSwitcherButtonState();
+}
+
+class _ProjectSwitcherButtonState
+    extends ConsumerState<_ProjectSwitcherButton> {
+  final LayerLink _layerLink = LayerLink();
+  final OverlayPortalController _portalCtrl = OverlayPortalController();
+  final TextEditingController _nameCtrl = TextEditingController();
+  final TextEditingController _pkgCtrl = TextEditingController();
+
+  bool _creating = false;
+  bool _submitting = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _pkgCtrl.dispose();
+    super.dispose();
+  }
+
+  void _toggleMenu() {
+    if (widget.disabled) return;
+    if (_portalCtrl.isShowing) {
+      _closeMenu();
+    } else {
+      setState(() {
+        _creating = widget.projects.isEmpty;
+        _submitting = false;
+        _error = null;
+        _nameCtrl.clear();
+        _pkgCtrl.clear();
+      });
+      _portalCtrl.show();
     }
   }
 
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  void _closeMenu() {
+    if (!_portalCtrl.isShowing) return;
+    _portalCtrl.hide();
+    if (mounted) {
+      setState(() {
+        _creating = false;
+        _submitting = false;
+        _error = null;
+      });
+    }
+  }
+
+  Future<void> _submitCreate() async {
+    final name = _nameCtrl.text.trim();
+    final pkg = _pkgCtrl.text.trim();
+    if (name.isEmpty) {
+      setState(() => _error = '请输入项目名称');
+      return;
+    }
+    if (!isValidAndroidPackageName(pkg)) {
+      setState(() => _error = '请输入合法的 Android 包名（例如：com.example.app）');
+      return;
+    }
+    final existing = ref.read(projectsProvider);
+    if (existing.any((p) => p.packageName == pkg)) {
+      setState(() => _error = '已存在相同包名的项目：$pkg');
+      return;
+    }
+
+    setState(() {
+      _error = null;
+      _submitting = true;
+    });
+
+    try {
+      await ref
+          .read(projectsProvider.notifier)
+          .createProject(name: name, packageName: pkg);
+      _closeMenu();
+      if (mounted) {
+        context.go('/project');
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.toString();
+          _submitting = false;
+        });
+      }
+    }
+  }
+
+  Widget _buildDropdownOverlay(BuildContext context) {
     final c = context.ssColors;
     final isDark = context.ssIsDark;
-    final hasProject = current != null;
+    final repo = ref.read(repositoryProvider);
+    final projects = ref.watch(projectsProvider);
+    final current = ref.watch(currentProjectProvider);
+    final showInlineForm = _creating || projects.isEmpty;
 
-    return StoreShipPressable(
-      onTap: disabled ? null : () => _openPicker(context, ref),
-      scaleDown: 0.99,
-      builder: (BuildContext context, bool hovered, bool pressed) {
-        return Opacity(
-          opacity: disabled ? 0.6 : 1,
-          child: AnimatedContainer(
-            duration: StoreShipTokens.fast,
-            curve: StoreShipTokens.easeOut,
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-            decoration: BoxDecoration(
-              color: c.card,
-              borderRadius: BorderRadius.circular(StoreShipTokens.radiusSm),
-              border: Border.all(
-                color: hovered
-                    ? (isDark
-                        ? Colors.white.withValues(alpha: 0.16)
-                        : Colors.black.withValues(alpha: 0.14))
-                    : c.border,
-                width: 0.75,
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.escape): _closeMenu,
+      },
+      child: Focus(
+        autofocus: !showInlineForm,
+        child: Stack(
+          children: <Widget>[
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: _closeMenu,
+                child: const SizedBox.expand(),
               ),
-              boxShadow: isDark
-                  ? null
-                  : <BoxShadow>[
-                      BoxShadow(
-                        color: Colors.black
-                            .withValues(alpha: hovered ? 0.045 : 0.02),
-                        blurRadius: 6,
-                        offset: const Offset(0, 1),
-                      ),
-                    ],
             ),
-            child: Row(
-              children: <Widget>[
-                ProjectLogoAvatar(
-                  avatarPath: current != null && current!.avatarFile.isNotEmpty
-                      ? ref
-                          .read(repositoryProvider)
-                          .paths
-                          .resolveProjectPath(current!.id, current!.avatarFile)
-                      : null,
-                  size: 26,
-                  radius: 7,
-                  fallbackIcon:
-                      hasProject ? LucideIcons.box : LucideIcons.plus,
-                  highlighted: hasProject,
-                ),
-                const SizedBox(width: 9),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        hasProject
-                            ? (current!.name.isEmpty
-                                ? '未命名项目'
-                                : current!.name)
-                            : '创建第一个项目',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: c.foreground,
+            CompositedTransformFollower(
+              link: _layerLink,
+              showWhenUnlinked: false,
+              targetAnchor: Alignment.bottomLeft,
+              followerAnchor: Alignment.topLeft,
+              offset: const Offset(0, 6),
+              child: SizedBox(
+                width: 194,
+                child: Container(
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
+                    color: c.popover,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: isDark
+                          ? Colors.white.withValues(alpha: 0.12)
+                          : c.border,
+                      width: 0.75,
+                    ),
+                    boxShadow: <BoxShadow>[
+                      BoxShadow(
+                        color: Colors.black.withValues(
+                          alpha: isDark ? 0.45 : 0.10,
                         ),
-                      ),
-                      Text(
-                        hasProject
-                            ? (current!.packageName.isEmpty
-                                ? '未配置包名'
-                                : current!.packageName)
-                            : '添加 Android 应用',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          color: c.mutedForeground,
-                        ),
+                        blurRadius: 24,
+                        offset: const Offset(0, 8),
                       ),
                     ],
                   ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      if (projects.isNotEmpty)
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxHeight: 260),
+                          child: SingleChildScrollView(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: <Widget>[
+                                for (final proj in projects)
+                                  _buildDropdownProjectRow(
+                                    context: context,
+                                    c: c,
+                                    proj: proj,
+                                    isCurrent: proj.id == current?.id,
+                                    avatarPath: proj.avatarFile.isNotEmpty
+                                        ? repo.paths.resolveProjectPath(
+                                            proj.id,
+                                            proj.avatarFile,
+                                          )
+                                        : null,
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      if (projects.isNotEmpty) ...<Widget>[
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          child: Divider(
+                            height: 1,
+                            thickness: 0.75,
+                            color: context.ssDivider,
+                          ),
+                        ),
+                      ],
+                      if (showInlineForm)
+                        _buildInlineCreateCard(
+                          c: c,
+                          canCancel: projects.isNotEmpty,
+                        )
+                      else
+                        StoreShipPressable(
+                          onTap: () => setState(() {
+                            _creating = true;
+                            _error = null;
+                          }),
+                          scaleDown: 1.0,
+                          builder: (
+                            BuildContext ctx,
+                            bool hovered,
+                            bool pressed,
+                          ) {
+                            return Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: hovered
+                                    ? context.ssHoverBg
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Row(
+                                children: <Widget>[
+                                  Icon(
+                                    LucideIcons.plus,
+                                    size: 14,
+                                    color: c.primary,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    '新建项目',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: c.primary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                          child: const SizedBox.shrink(),
+                        ),
+                    ],
+                  ),
                 ),
-                const SizedBox(width: 4),
-                Icon(
-                  LucideIcons.chevronsUpDown,
-                  size: 13.5,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDropdownProjectRow({
+    required BuildContext context,
+    required ColorScheme c,
+    required ProjectConfig proj,
+    required bool isCurrent,
+    required String? avatarPath,
+  }) {
+    final fullPkg = proj.packageName.isEmpty ? '未配置包名' : proj.packageName;
+    final displayPkg = _middleEllipsis(fullPkg, maxChars: 28);
+    Widget row = StoreShipPressable(
+      onTap: () {
+        ref.read(selectedProjectIdProvider.notifier).select(proj.id);
+        _closeMenu();
+      },
+      scaleDown: 1.0,
+      builder: (BuildContext ctx, bool hovered, bool pressed) {
+        final bg = isCurrent
+            ? c.primary.withValues(alpha: 0.08)
+            : (hovered ? context.ssHoverBg : Colors.transparent);
+        return Container(
+          margin: const EdgeInsets.only(bottom: 2),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  ProjectLogoAvatar(
+                    avatarPath: avatarPath,
+                    size: 18,
+                    radius: 5,
+                    highlighted: isCurrent,
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      proj.name.isEmpty ? '未命名项目' : proj.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: c.foreground,
+                      ),
+                    ),
+                  ),
+                  if (isCurrent) ...<Widget>[
+                    const SizedBox(width: 4),
+                    Icon(
+                      LucideIcons.check,
+                      size: 13.5,
+                      color: c.primary,
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 3),
+              Text(
+                displayPkg,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10.5,
                   color: c.mutedForeground,
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         );
       },
       child: const SizedBox.shrink(),
     );
+
+    if (displayPkg != fullPkg) {
+      row = Tooltip(
+        tooltip: TooltipContainer(
+          child: Text(fullPkg, style: const TextStyle(fontSize: 12)),
+        ).call,
+        child: row,
+      );
+    }
+    return row;
+  }
+
+  Widget _buildInlineCreateCard({
+    required ColorScheme c,
+    required bool canCancel,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(9),
+      decoration: BoxDecoration(
+        color: c.primary.withValues(alpha: 0.05),
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(
+          color: c.primary.withValues(alpha: 0.35),
+          width: 0.75,
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          TextField(
+            controller: _nameCtrl,
+            autofocus: true,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: c.foreground,
+            ),
+            placeholder: const Text('项目名称', style: TextStyle(fontSize: 12)),
+            onChanged: (_) {
+              if (_error != null) setState(() => _error = null);
+            },
+          ),
+          const SizedBox(height: 5),
+          TextField(
+            controller: _pkgCtrl,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            style: StoreShipTokens.meta(c.foreground),
+            placeholder: const Text(
+              'Android 包名',
+              style: TextStyle(fontSize: 11.5),
+            ),
+            onChanged: (_) {
+              if (_error != null) setState(() => _error = null);
+            },
+            onSubmitted: (_) => _submitting ? null : _submitCreate(),
+          ),
+          if (_error != null) ...<Widget>[
+            const SizedBox(height: 6),
+            Text(
+              _error!,
+              style: TextStyle(fontSize: 11, color: c.destructive),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: <Widget>[
+              if (canCancel) ...<Widget>[
+                GhostButton(
+                  size: ButtonSize.small,
+                  density: ButtonDensity.compact,
+                  onPressed: _submitting
+                      ? null
+                      : () => setState(() {
+                            _creating = false;
+                            _error = null;
+                            _nameCtrl.clear();
+                            _pkgCtrl.clear();
+                          }),
+                  child: const Text('取消', style: TextStyle(fontSize: 12)),
+                ),
+                const SizedBox(width: 6),
+              ],
+              PrimaryButton(
+                size: ButtonSize.small,
+                density: ButtonDensity.compact,
+                onPressed: _submitting ? null : _submitCreate,
+                child: Text(
+                  _submitting ? '创建中...' : '创建',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ssColors;
+    final isDark = context.ssIsDark;
+    final current = widget.current;
+    final hasProject = current != null;
+    final fullPkg = hasProject
+        ? (current.packageName.isEmpty ? '未配置包名' : current.packageName)
+        : '添加 Android 应用';
+    final displayPkg = _middleEllipsis(fullPkg, maxChars: 28);
+    final avatarPath = hasProject && current.avatarFile.isNotEmpty
+        ? ref
+            .read(repositoryProvider)
+            .paths
+            .resolveProjectPath(current.id, current.avatarFile)
+        : null;
+
+    Widget trigger = CompositedTransformTarget(
+      link: _layerLink,
+      child: OverlayPortal(
+        controller: _portalCtrl,
+        overlayChildBuilder: _buildDropdownOverlay,
+        child: StoreShipPressable(
+          onTap: widget.disabled ? null : _toggleMenu,
+          scaleDown: 1.0,
+          builder: (BuildContext context, bool hovered, bool pressed) {
+            final active = hovered || _portalCtrl.isShowing;
+            return Opacity(
+              opacity: widget.disabled ? 0.6 : 1,
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: c.card,
+                  borderRadius:
+                      BorderRadius.circular(StoreShipTokens.radiusSm),
+                  border: Border.all(
+                    color: _portalCtrl.isShowing
+                        ? c.primary.withValues(alpha: 0.45)
+                        : (active
+                            ? (isDark
+                                ? Colors.white.withValues(alpha: 0.16)
+                                : Colors.black.withValues(alpha: 0.14))
+                            : c.border),
+                    width: 0.75,
+                  ),
+                  boxShadow: isDark
+                      ? null
+                      : <BoxShadow>[
+                          BoxShadow(
+                            color: Colors.black
+                                .withValues(alpha: active ? 0.045 : 0.02),
+                            blurRadius: 6,
+                            offset: const Offset(0, 1),
+                          ),
+                        ],
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        ProjectLogoAvatar(
+                          avatarPath: avatarPath,
+                          size: 18,
+                          radius: 5,
+                          fallbackIcon:
+                              hasProject ? LucideIcons.box : LucideIcons.plus,
+                          highlighted: hasProject,
+                        ),
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Text(
+                            hasProject
+                                ? (current.name.isEmpty
+                                    ? '未命名项目'
+                                    : current.name)
+                                : '创建第一个项目',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: c.foreground,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Icon(
+                          LucideIcons.chevronsUpDown,
+                          size: 13,
+                          color: c.mutedForeground,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      displayPkg,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        color: c.mutedForeground,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+          child: const SizedBox.shrink(),
+        ),
+      ),
+    );
+
+    if (displayPkg != fullPkg) {
+      trigger = Tooltip(
+        tooltip: TooltipContainer(
+          child: Text(fullPkg, style: const TextStyle(fontSize: 12)),
+        ).call,
+        child: trigger,
+      );
+    }
+
+    return trigger;
   }
 }
 

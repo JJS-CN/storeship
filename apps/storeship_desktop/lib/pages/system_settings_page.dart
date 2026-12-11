@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:nx_base/nx_base.dart';
 import 'package:path/path.dart' as p;
 import 'package:storeship_core/storeship_core.dart';
@@ -35,11 +36,13 @@ class SystemSettingsPage extends ConsumerWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '外观主题、内置工具链与数据备份',
+                  '外观主题、状态巡检、内置工具链与数据备份',
                   style: StoreShipTokens.meta(c.mutedForeground),
                 ),
                 const SizedBox(height: 24),
                 const _GeneralSettingsSection(),
+                const SizedBox(height: 22),
+                const _MonitorAndNotifySection(),
                 const SizedBox(height: 22),
                 const _ToolchainSection(),
                 const SizedBox(height: 22),
@@ -115,6 +118,668 @@ class _GeneralSettingsSection extends ConsumerWidget {
                 onChanged: (ThemeMode next) => ref
                     .read(nxThemeModeProvider.notifier)
                     .setThemeMode(next),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------
+// 2. Background Status Monitoring & Notifications
+// -----------------------------------------------------------------------------
+
+class _MonitorAndNotifySection extends ConsumerStatefulWidget {
+  const _MonitorAndNotifySection();
+
+  @override
+  ConsumerState<_MonitorAndNotifySection> createState() =>
+      _MonitorAndNotifySectionState();
+}
+
+class _MonitorAndNotifySectionState
+    extends ConsumerState<_MonitorAndNotifySection> {
+  final TextEditingController _webhookCtrl = TextEditingController();
+  final TextEditingController _secretCtrl = TextEditingController();
+  final TextEditingController _appKeyCtrl = TextEditingController();
+  final TextEditingController _appSecretCtrl = TextEditingController();
+  final TextEditingController _robotCodeCtrl = TextEditingController();
+  final TextEditingController _templateIdCtrl = TextEditingController();
+  final TextEditingController _conversationIdCtrl = TextEditingController();
+  bool _synced = false;
+  bool _testing = false;
+  String? _testError;
+  String? _lastTestCardTrackId;
+  Timer? _saveDebounce;
+
+  @override
+  void dispose() {
+    _saveDebounce?.cancel();
+    _webhookCtrl.dispose();
+    _secretCtrl.dispose();
+    _appKeyCtrl.dispose();
+    _appSecretCtrl.dispose();
+    _robotCodeCtrl.dispose();
+    _templateIdCtrl.dispose();
+    _conversationIdCtrl.dispose();
+    super.dispose();
+  }
+
+  void _syncFromSettings(AppSettings settings) {
+    if (_synced) return;
+    _synced = true;
+    _webhookCtrl.text = settings.dingTalkWebhookUrl;
+    _secretCtrl.text = settings.dingTalkSecret;
+    _appKeyCtrl.text = settings.dingTalkAppKey;
+    _appSecretCtrl.text = settings.dingTalkAppSecret;
+    _robotCodeCtrl.text = settings.dingTalkRobotCode;
+    _templateIdCtrl.text = settings.dingTalkTemplateId;
+    _conversationIdCtrl.text = settings.dingTalkOpenConversationId;
+  }
+
+  void _scheduleAutoSave() {
+    _saveDebounce?.cancel();
+    _saveDebounce = Timer(const Duration(milliseconds: 500), () {
+      if (!mounted) return;
+      _persistDingTalk(ref.read(settingsProvider), showToast: false);
+    });
+  }
+
+  Future<void> _persistDingTalk(
+    AppSettings settings, {
+    bool showToast = true,
+  }) async {
+    _saveDebounce?.cancel();
+    await ref.read(settingsProvider.notifier).update(
+          settings.copyWith(
+            dingTalkWebhookUrl: _webhookCtrl.text.trim(),
+            dingTalkSecret: _secretCtrl.text.trim(),
+            dingTalkAppKey: _appKeyCtrl.text.trim(),
+            dingTalkAppSecret: _appSecretCtrl.text.trim(),
+            dingTalkRobotCode: _robotCodeCtrl.text.trim(),
+            dingTalkTemplateId: _templateIdCtrl.text.trim(),
+            dingTalkOpenConversationId: _conversationIdCtrl.text.trim(),
+          ),
+        );
+    if (showToast) {
+      NxToast.success('钉钉通知配置已保存');
+    }
+  }
+
+  Future<void> _sendTest(
+    String mode, {
+    String scenario = 'auditing',
+    bool reuseCard = false,
+  }) async {
+    if (_testing) return;
+    await _persistDingTalk(ref.read(settingsProvider), showToast: false);
+    setState(() {
+      _testing = true;
+      _testError = null;
+    });
+    try {
+      if (mode == 'card') {
+        final trackId = await DingTalkCardNotifier.sendTest(
+          appKey: _appKeyCtrl.text.trim(),
+          appSecret: _appSecretCtrl.text.trim(),
+          robotCode: _robotCodeCtrl.text.trim(),
+          templateId: _templateIdCtrl.text.trim(),
+          openConversationId: _conversationIdCtrl.text.trim(),
+          scenario: scenario,
+          existingOutTrackId: reuseCard ? _lastTestCardTrackId : null,
+        );
+        final wasUpdate = reuseCard && _lastTestCardTrackId != null;
+        _lastTestCardTrackId = trackId;
+        NxToast.success(wasUpdate ? '已原地更新测试卡片，请在钉钉群查看' : '测试互动卡片已发送，请在钉钉群查看');
+      } else {
+        final url = _webhookCtrl.text.trim();
+        if (url.isEmpty) {
+          NxToast.warning('请先填写钉钉机器人 Webhook URL');
+          return;
+        }
+        await DingTalkWebhookNotifier.sendTest(
+          webhookUrl: url,
+          secret: _secretCtrl.text.trim(),
+        );
+        NxToast.success('测试消息已发送，请在钉钉群查看');
+      }
+    } catch (e) {
+      final msg = e
+          .toString()
+          .replaceFirst('Bad state: ', '')
+          .replaceFirst('Invalid argument(s): ', '');
+      if (mounted) {
+        setState(() => _testError = msg);
+      }
+      NxToast.error(msg);
+    } finally {
+      if (mounted) setState(() => _testing = false);
+    }
+  }
+
+  void _showTemplateVariablesDialog(BuildContext context) {
+    showNxDialog<void>(
+      context: context,
+      builder: (BuildContext dialogCtx) {
+        final c = dialogCtx.ssColors;
+        return NxDialog(
+          maxWidth: 460,
+          title: const Text('互动卡片模板变量'),
+          actions: <Widget>[
+            OutlineButton(
+              size: ButtonSize.small,
+              onPressed: () => Navigator.of(dialogCtx).pop(),
+              child: const Text('关闭'),
+            ),
+          ],
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text(
+                '在钉钉卡片平台（card.dingtalk.com）新建模板，只需放置 1 个 Markdown 组件并绑定下方变量即可：',
+                style: StoreShipTokens.meta(c.mutedForeground),
+              ),
+              const SizedBox(height: 12),
+              for (final spec in DingTalkCardNotifier.templateVariables)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 9,
+                    ),
+                    decoration: BoxDecoration(
+                      color: c.muted.withValues(alpha: 0.55),
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(color: c.border, width: 0.75),
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Row(
+                                children: <Widget>[
+                                  Text(
+                                    spec.placeholder,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: c.primary,
+                                      fontFamily: 'monospace',
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Flexible(
+                                    child: Text(
+                                      spec.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w500,
+                                        color: c.foreground,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                '示例：${spec.example.replaceAll("\n", "  ")}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: c.mutedForeground,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        OutlineButton(
+                          size: ButtonSize.small,
+                          density: ButtonDensity.compact,
+                          onPressed: () {
+                            Clipboard.setData(
+                              ClipboardData(text: spec.placeholder),
+                            );
+                            NxToast.info('已复制 ${spec.placeholder}');
+                          },
+                          child: const Text('复制', style: TextStyle(fontSize: 11.5)),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.ssColors;
+    final settings = ref.watch(settingsProvider);
+    _syncFromSettings(settings);
+
+    final pollMinutes = settings.statusPollMinutes <= 0 ? 0 : 60;
+    final pollEnabled = pollMinutes > 0;
+    final isCardMode = settings.dingTalkMode == 'card';
+    final dingTalkDirty = isCardMode
+        ? (_appKeyCtrl.text.trim() != settings.dingTalkAppKey ||
+            _appSecretCtrl.text.trim() != settings.dingTalkAppSecret ||
+            _robotCodeCtrl.text.trim() != settings.dingTalkRobotCode ||
+            _templateIdCtrl.text.trim() != settings.dingTalkTemplateId ||
+            _conversationIdCtrl.text.trim() !=
+                settings.dingTalkOpenConversationId)
+        : (_webhookCtrl.text.trim() != settings.dingTalkWebhookUrl ||
+            _secretCtrl.text.trim() != settings.dingTalkSecret);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        const StoreShipSectionHeader(title: '巡检与通知'),
+        StoreShipSurface(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          '后台状态巡检',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: c.foreground,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '审核中渠道每 1 小时单查，其余渠道每日自动巡检一次',
+                          style: StoreShipTokens.meta(c.mutedForeground),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Switch(
+                    value: pollEnabled,
+                    onChanged: (bool next) => ref
+                        .read(settingsProvider.notifier)
+                        .update(
+                          settings.copyWith(statusPollMinutes: next ? 60 : 0),
+                        ),
+                  ),
+                ],
+              ),
+              SmoothCollapsible(
+                expanded: pollEnabled,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    const SizedBox(height: 16),
+                    Divider(
+                      height: 1,
+                      thickness: 0.75,
+                      color: context.ssDivider,
+                    ),
+                    const SizedBox(height: 16),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            '通知策略',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: c.foreground,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            settings.notifyOnAllChanges
+                                ? '单个渠道通过、全部通过及驳回/下架均会通知'
+                                : '仅在全部渠道审核通过或出现驳回/下架时通知',
+                            style: StoreShipTokens.meta(c.mutedForeground),
+                          ),
+                        ],
+                      ),
+                    ),
+                    SegmentedTabBar<bool>(
+                      value: settings.notifyOnAllChanges,
+                      items: const <SegmentedTabItem<bool>>[
+                        SegmentedTabItem<bool>(value: false, label: '仅重要节点'),
+                        SegmentedTabItem<bool>(value: true, label: '每次变更'),
+                      ],
+                      onChanged: (bool next) => ref
+                          .read(settingsProvider.notifier)
+                          .update(settings.copyWith(notifyOnAllChanges: next)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Divider(height: 1, thickness: 0.75, color: context.ssDivider),
+                const SizedBox(height: 16),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            '钉钉通知',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: c.foreground,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            isCardMode
+                                ? '同版本自动原地更新同一张卡片，群内零刷屏'
+                                : '留空则不推送；如开启关键词校验，请在钉钉机器人中添加 StoreShip',
+                            style: StoreShipTokens.meta(c.mutedForeground),
+                          ),
+                        ],
+                      ),
+                    ),
+                    SegmentedTabBar<String>(
+                      value: settings.dingTalkMode,
+                      items: const <SegmentedTabItem<String>>[
+                        SegmentedTabItem<String>(
+                          value: 'webhook',
+                          label: '群机器人',
+                        ),
+                        SegmentedTabItem<String>(
+                          value: 'card',
+                          label: '互动卡片',
+                        ),
+                      ],
+                      onChanged: (String next) async {
+                        await _persistDingTalk(
+                          settings.copyWith(dingTalkMode: next),
+                          showToast: false,
+                        );
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 200),
+                  curve: StoreShipTokens.easeOut,
+                  alignment: Alignment.topCenter,
+                  child: !isCardMode
+                      ? Row(
+                          key: const ValueKey<String>('dingtalk_webhook_fields'),
+                          children: <Widget>[
+                            Expanded(
+                              flex: 3,
+                              child: TextField(
+                                key: const ValueKey<String>('dt_webhook_url'),
+                                controller: _webhookCtrl,
+                                placeholder: const Text(
+                                  'Webhook URL（https://oapi.dingtalk.com/robot/send?access_token=...）',
+                                ),
+                                onChanged: (_) {
+                                  setState(() {});
+                                  _scheduleAutoSave();
+                                },
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              flex: 2,
+                              child: TextField(
+                                key: const ValueKey<String>(
+                                  'dt_webhook_secret',
+                                ),
+                                controller: _secretCtrl,
+                                obscureText: true,
+                                placeholder: const Text('加签 Secret（选填）'),
+                                onChanged: (_) {
+                                  setState(() {});
+                                  _scheduleAutoSave();
+                                },
+                              ),
+                            ),
+                          ],
+                        )
+                      : Column(
+                          key: const ValueKey<String>('dingtalk_card_fields'),
+                          children: <Widget>[
+                            Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: TextField(
+                                    key: const ValueKey<String>(
+                                      'dt_card_app_key',
+                                    ),
+                                    controller: _appKeyCtrl,
+                                    placeholder:
+                                        const Text('AppKey (ClientId)'),
+                                    onChanged: (_) {
+                                      setState(() {});
+                                      _scheduleAutoSave();
+                                    },
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: TextField(
+                                    key: const ValueKey<String>(
+                                      'dt_card_app_secret',
+                                    ),
+                                    controller: _appSecretCtrl,
+                                    obscureText: true,
+                                    placeholder:
+                                        const Text('AppSecret (ClientSecret)'),
+                                    onChanged: (_) {
+                                      setState(() {});
+                                      _scheduleAutoSave();
+                                    },
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: TextField(
+                                    key: const ValueKey<String>(
+                                      'dt_card_robot_code',
+                                    ),
+                                    controller: _robotCodeCtrl,
+                                    placeholder: const Text('Robot Code'),
+                                    onChanged: (_) {
+                                      setState(() {});
+                                      _scheduleAutoSave();
+                                    },
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: TextField(
+                                    key: const ValueKey<String>(
+                                      'dt_card_template',
+                                    ),
+                                    controller: _templateIdCtrl,
+                                    placeholder: const Text(
+                                      '卡片模板 ID (cardTemplateId)',
+                                    ),
+                                    onChanged: (_) {
+                                      setState(() {});
+                                      _scheduleAutoSave();
+                                    },
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: TextField(
+                                    key: const ValueKey<String>('dt_card_conv'),
+                                    controller: _conversationIdCtrl,
+                                    placeholder: const Text(
+                                      '群会话 ID (openConversationId)',
+                                    ),
+                                    onChanged: (_) {
+                                      setState(() {});
+                                      _scheduleAutoSave();
+                                    },
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  alignment: WrapAlignment.end,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: <Widget>[
+                    if (isCardMode) ...<Widget>[
+                      GhostButton(
+                        size: ButtonSize.small,
+                        onPressed: () => _showTemplateVariablesDialog(context),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Icon(LucideIcons.code, size: 13),
+                            SizedBox(width: 5),
+                            Text('模板变量'),
+                          ],
+                        ),
+                      ),
+                      OutlineButton(
+                        size: ButtonSize.small,
+                        onPressed: _testing
+                            ? null
+                            : () => _sendTest(
+                                  'card',
+                                  scenario: 'auditing',
+                                  reuseCard: false,
+                                ),
+                        child: Text(
+                          _testing
+                              ? '发送中...'
+                              : (kDebugMode ? '测试·审核中' : '发送测试'),
+                        ),
+                      ),
+                      if (kDebugMode) ...<Widget>[
+                        OutlineButton(
+                          size: ButtonSize.small,
+                          onPressed: _testing
+                              ? null
+                              : () => _sendTest(
+                                    'card',
+                                    scenario: 'alert',
+                                    reuseCard: true,
+                                  ),
+                          child: const Text('更新·异常'),
+                        ),
+                        OutlineButton(
+                          size: ButtonSize.small,
+                          onPressed: _testing
+                              ? null
+                              : () => _sendTest(
+                                    'card',
+                                    scenario: 'allApproved',
+                                    reuseCard: true,
+                                  ),
+                          child: const Text('更新·全部通过'),
+                        ),
+                      ],
+                    ] else
+                      OutlineButton(
+                        size: ButtonSize.small,
+                        onPressed: _testing
+                            ? null
+                            : () => _sendTest(settings.dingTalkMode),
+                        child: Text(_testing ? '发送中...' : '发送测试'),
+                      ),
+                    if (dingTalkDirty)
+                      PrimaryButton(
+                        size: ButtonSize.small,
+                        onPressed: () => _persistDingTalk(settings),
+                        child: const Text('保存'),
+                      ),
+                  ],
+                ),
+                if (_testError != null) ...<Widget>[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 9,
+                    ),
+                    decoration: BoxDecoration(
+                      color: c.destructive.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(
+                        color: c.destructive.withValues(alpha: 0.35),
+                        width: 0.75,
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Expanded(
+                          child: SelectableText(
+                            _testError!,
+                            style: TextStyle(
+                              fontSize: 12,
+                              height: 1.4,
+                              color: c.destructive,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        GhostButton(
+                          size: ButtonSize.small,
+                          density: ButtonDensity.compact,
+                          onPressed: () {
+                            Clipboard.setData(
+                              ClipboardData(text: _testError!),
+                            );
+                            NxToast.info('已复制错误信息');
+                          },
+                          child: const Text('复制', style: TextStyle(fontSize: 11.5)),
+                        ),
+                        GhostButton(
+                          size: ButtonSize.small,
+                          density: ButtonDensity.icon,
+                          onPressed: () => setState(() => _testError = null),
+                          child: Icon(
+                            LucideIcons.x,
+                            size: 13,
+                            color: c.mutedForeground,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                  ],
+                ),
               ),
             ],
           ),

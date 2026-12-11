@@ -26,6 +26,16 @@ class AppSettings {
     this.javaPath = '',
     this.defaultConcurrency = 1,
     this.outputNamingTemplate = '{name}_{versionName}_{versionCode}_{channel}.apk',
+    this.statusPollMinutes = 60,
+    this.notifyOnAllChanges = false,
+    this.dingTalkMode = 'webhook',
+    this.dingTalkWebhookUrl = '',
+    this.dingTalkSecret = '',
+    this.dingTalkAppKey = '',
+    this.dingTalkAppSecret = '',
+    this.dingTalkRobotCode = '',
+    this.dingTalkTemplateId = '',
+    this.dingTalkOpenConversationId = '',
   });
 
   final int schemaVersion;
@@ -34,12 +44,48 @@ class AppSettings {
   final int defaultConcurrency;
   final String outputNamingTemplate;
 
+  /// Background status polling interval in minutes for auditing channels.
+  /// `0` disables background polling; `60` polls auditing channels hourly
+  /// (non-auditing channels are checked once every 24 hours).
+  final int statusPollMinutes;
+
+  /// When `false` (default), notifications are only sent for major milestones
+  /// (all channels approved, or any channel rejected/off-shelf).
+  /// When `true`, individual channel approvals also trigger notifications.
+  final bool notifyOnAllChanges;
+
+  /// DingTalk notification delivery mode: `'webhook'` or `'card'`.
+  final String dingTalkMode;
+
+  /// Optional DingTalk custom robot Webhook URL.
+  final String dingTalkWebhookUrl;
+
+  /// Optional DingTalk custom robot signing secret (HMAC-SHA256).
+  final String dingTalkSecret;
+
+  /// DingTalk internal app credentials & target for Interactive Cards.
+  final String dingTalkAppKey;
+  final String dingTalkAppSecret;
+  final String dingTalkRobotCode;
+  final String dingTalkTemplateId;
+  final String dingTalkOpenConversationId;
+
   AppSettings copyWith({
     int? schemaVersion,
     String? toolsDir,
     String? javaPath,
     int? defaultConcurrency,
     String? outputNamingTemplate,
+    int? statusPollMinutes,
+    bool? notifyOnAllChanges,
+    String? dingTalkMode,
+    String? dingTalkWebhookUrl,
+    String? dingTalkSecret,
+    String? dingTalkAppKey,
+    String? dingTalkAppSecret,
+    String? dingTalkRobotCode,
+    String? dingTalkTemplateId,
+    String? dingTalkOpenConversationId,
   }) {
     return AppSettings(
       schemaVersion: schemaVersion ?? this.schemaVersion,
@@ -47,10 +93,25 @@ class AppSettings {
       javaPath: javaPath ?? this.javaPath,
       defaultConcurrency: defaultConcurrency ?? this.defaultConcurrency,
       outputNamingTemplate: outputNamingTemplate ?? this.outputNamingTemplate,
+      statusPollMinutes: statusPollMinutes ?? this.statusPollMinutes,
+      notifyOnAllChanges: notifyOnAllChanges ?? this.notifyOnAllChanges,
+      dingTalkMode: dingTalkMode ?? this.dingTalkMode,
+      dingTalkWebhookUrl: dingTalkWebhookUrl ?? this.dingTalkWebhookUrl,
+      dingTalkSecret: dingTalkSecret ?? this.dingTalkSecret,
+      dingTalkAppKey: dingTalkAppKey ?? this.dingTalkAppKey,
+      dingTalkAppSecret: dingTalkAppSecret ?? this.dingTalkAppSecret,
+      dingTalkRobotCode: dingTalkRobotCode ?? this.dingTalkRobotCode,
+      dingTalkTemplateId: dingTalkTemplateId ?? this.dingTalkTemplateId,
+      dingTalkOpenConversationId:
+          dingTalkOpenConversationId ?? this.dingTalkOpenConversationId,
     );
   }
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
+    final rawPoll = (json['statusPollMinutes'] as num?)?.toInt();
+    // Migrate legacy 30m default to 60m while preserving explicit 0 (disabled).
+    final normalizedPoll = rawPoll == null ? 60 : (rawPoll <= 0 ? 0 : 60);
+    final rawMode = json['dingTalkMode']?.toString() ?? 'webhook';
     return AppSettings(
       schemaVersion: (json['schemaVersion'] as num?)?.toInt() ?? 1,
       toolsDir: json['toolsDir']?.toString() ?? '',
@@ -58,6 +119,17 @@ class AppSettings {
       defaultConcurrency: (json['defaultConcurrency'] as num?)?.toInt() ?? 1,
       outputNamingTemplate: json['outputNamingTemplate']?.toString() ??
           '{name}_{versionName}_{versionCode}_{channel}.apk',
+      statusPollMinutes: normalizedPoll,
+      notifyOnAllChanges: json['notifyOnAllChanges'] == true,
+      dingTalkMode: rawMode == 'card' ? 'card' : 'webhook',
+      dingTalkWebhookUrl: json['dingTalkWebhookUrl']?.toString() ?? '',
+      dingTalkSecret: json['dingTalkSecret']?.toString() ?? '',
+      dingTalkAppKey: json['dingTalkAppKey']?.toString() ?? '',
+      dingTalkAppSecret: json['dingTalkAppSecret']?.toString() ?? '',
+      dingTalkRobotCode: json['dingTalkRobotCode']?.toString() ?? '',
+      dingTalkTemplateId: json['dingTalkTemplateId']?.toString() ?? '',
+      dingTalkOpenConversationId:
+          json['dingTalkOpenConversationId']?.toString() ?? '',
     );
   }
 
@@ -67,6 +139,16 @@ class AppSettings {
         'javaPath': javaPath,
         'defaultConcurrency': defaultConcurrency,
         'outputNamingTemplate': outputNamingTemplate,
+        'statusPollMinutes': statusPollMinutes,
+        'notifyOnAllChanges': notifyOnAllChanges,
+        'dingTalkMode': dingTalkMode,
+        'dingTalkWebhookUrl': dingTalkWebhookUrl,
+        'dingTalkSecret': dingTalkSecret,
+        'dingTalkAppKey': dingTalkAppKey,
+        'dingTalkAppSecret': dingTalkAppSecret,
+        'dingTalkRobotCode': dingTalkRobotCode,
+        'dingTalkTemplateId': dingTalkTemplateId,
+        'dingTalkOpenConversationId': dingTalkOpenConversationId,
       };
 }
 
