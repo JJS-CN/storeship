@@ -6,5 +6,6 @@ environment:
 
 workspace:
   - packages/storeship_core
+  - packages/storeship_mcp
   - apps/storeship_cli
   - apps/storeship_desktop

@@ -124,6 +124,77 @@ dart run apps/storeship_cli/bin/storeship.dart publish \
 
 ---
 
+## MCP Server 与 Agent Skills
+
+仓库新增纯 Dart 实现的 StoreShip MCP Server（`packages/storeship_mcp`，stdio 传输）与 4 个 Agent Skill，直接复用 `storeship_core`，无需 Flutter，也不实现 Google Play。MCP 工具契约、参数/返回、错误语义与各市场限制见 [docs/mcp-tools.md](docs/mcp-tools.md)。
+
+### 构建与启动 MCP Server
+
+```bash
+# 在仓库根目录安装依赖
+dart pub get
+
+# 直接以 stdio 启动（stdout 仅输出 MCP JSON-RPC，日志走 stderr）
+dart run packages/storeship_mcp/bin/storeship_mcp.dart
+
+# 或编译为独立可执行文件
+dart compile exe packages/storeship_mcp/bin/storeship_mcp.dart \
+  -o build/storeship_mcp
+./build/storeship_mcp
+```
+
+- 数据目录与桌面端/CLI 共用，默认使用各平台应用数据目录；可用环境变量 `STORESHIP_HOME` 指定，例如 `STORESHIP_HOME=/path/to/data ./build/storeship_mcp`。
+- 若项目凭据使用 `${ENV_VAR}` 占位符，请在启动 MCP Server 的进程环境中注入对应变量，不要在对话中提供密钥。
+- 工具默认只读/预检；`publish` 默认 `dryRun=true`，真正发布必须显式 `dryRun=false` 且 `confirm=true`；所有工具输出严格脱敏（只报告凭据“已配置/缺失”，不回显密钥、密码、token、keystore 内容）。
+
+### 客户端配置示例（stdio）
+
+以 Claude Desktop / Claude Code 等支持 `mcpServers` 配置的客户端为例（路径替换为本机仓库绝对路径）：
+
+```json
+{
+  "mcpServers": {
+    "storeship": {
+      "command": "dart",
+      "args": [
+        "run",
+        "/absolute/path/to/storeship/packages/storeship_mcp/bin/storeship_mcp.dart"
+      ],
+      "env": {
+        "STORESHIP_HOME": "/optional/custom/storeship-data"
+      }
+    }
+  }
+}
+```
+
+若使用编译产物，将 `command` 改为 `/absolute/path/to/storeship/build/storeship_mcp`，`args` 留空即可。
+
+### 安装 Agent Skills
+
+`skills/` 目录提供：
+
+| Skill | 用途 |
+| :--- | :--- |
+| `storeship-release` | 端到端发版流程与二次确认护栏 |
+| `storeship-audit-monitor` | 审核状态查询与驳回原因解读 |
+| `storeship-package-channels` | 无凭据生成/导出渠道包 |
+| `storeship-release-diagnose` | 发布失败排障 |
+
+**Skill 运行前需要先安装到客户端的 skills 目录**（不同客户端目录可能不同，例如 Claude Code 通常为 `~/.claude/skills/<skill-name>/SKILL.md`；安装后重启或重新加载客户端）。以 Claude Code 为例：
+
+```bash
+mkdir -p ~/.claude/skills
+cp -R skills/storeship-release ~/.claude/skills/
+cp -R skills/storeship-audit-monitor ~/.claude/skills/
+cp -R skills/storeship-package-channels ~/.claude/skills/
+cp -R skills/storeship-release-diagnose ~/.claude/skills/
+```
+
+更多说明见 [skills/README.md](skills/README.md)。
+
+---
+
 ## 数据存储与目录结构
 
 ### 本地应用数据目录
@@ -147,7 +218,11 @@ storeship/
 │   ├── macos/                    # aapt2, zipalign, jre/ (gitignored)
 │   └── windows/                  # aapt2.exe, zipalign.exe, jre/ (gitignored)
 ├── packages/
-│   └── storeship_core/           # 纯 Dart 核心引擎（模型、存储、备份、工具链、6+1 渠道插件、流水线）
+│   ├── storeship_core/           # 纯 Dart 核心引擎（模型、存储、备份、工具链、6+1 渠道插件、流水线）
+│   └── storeship_mcp/            # 纯 Dart MCP Server（stdio，复用 storeship_core，不依赖 Flutter）
+├── skills/                       # Agent Skills（storeship-release / audit-monitor / package-channels / release-diagnose）
+├── docs/
+│   └── mcp-tools.md              # MCP 工具契约、错误语义与各市场限制
 └── apps/
     ├── storeship_cli/            # 纯 Dart CLI（CI/CD 与终端调用）
     └── storeship_desktop/        # Flutter 桌面客户端（macOS & Windows）
@@ -159,10 +234,13 @@ storeship/
 
 ```bash
 # 静态分析
-dart analyze packages/storeship_core apps/storeship_cli apps/storeship_desktop
+dart analyze packages/storeship_core packages/storeship_mcp apps/storeship_cli apps/storeship_desktop
 
 # 核心单元测试
 dart test packages/storeship_core
+
+# MCP Server 单元测试（临时目录 + Fake 插件，不调用真实市场 API）
+dart test packages/storeship_mcp
 ```
 
 ---
